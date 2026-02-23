@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Flappy PFP</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #333;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden; /* Prevent scrolling on mobile */
+            touch-action: none; /* Prevent zoom/scroll gestures */
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+        }
+
+        #game-container {
+            position: relative;
+            width: 100%;
+            max-width: 480px; /* Mobile-ish aspect ratio */
+            height: 100%;
+            max-height: 800px;
+            background-color: #70c5ce; /* Sky blue */
+            overflow: hidden;
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        /* UI Overlays */
+        .ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            background: rgba(0, 0, 0, 0.7);
+            color: white;
+            z-index: 10;
+            text-align: center;
+        }
+
+        .hidden {
+            display: none !important;
+        }
+
+        h1 { margin-bottom: 10px; font-size: 2rem; text-shadow: 2px 2px #000; }
+        p { margin-bottom: 20px; font-size: 1rem; }
+
+        /* File Inputs Styling */
+        .upload-group {
+            margin-bottom: 15px;
+            background: rgba(255,255,255,0.1);
+            padding: 10px;
+            border-radius: 8px;
+            width: 80%;
+        }
+        
+        label { display: block; margin-bottom: 5px; font-weight: bold; font-size: 0.9rem;}
+        input[type="file"] { width: 100%; font-size: 0.8rem; }
+
+        /* Buttons */
+        button {
+            padding: 15px 30px;
+            font-size: 1.2rem;
+            background-color: #e0a800;
+            color: #fff;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-weight: bold;
+            box-shadow: 0 4px #997a00;
+            transition: transform 0.1s;
+        }
+
+        button:active {
+            transform: translateY(4px);
+            box-shadow: 0 0 #997a00;
+        }
+
+        /* Score Display during game */
+        #score-display {
+            position: absolute;
+            top: 10%;
+            width: 100%;
+            text-align: center;
+            font-size: 3rem;
+            font-weight: bold;
+            color: white;
+            text-shadow: 2px 2px 4px #000;
+            z-index: 5;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="gameCanvas"></canvas>
+    <div id="score-display">0</div>
+
+    <!-- Start Screen -->
+    <div id="start-screen" class="ui-layer">
+        <h1>Flappy PFP</h1>
+        
+        <div class="upload-group">
+            <label for="pfpInput">1. Upload Profile Picture (Bird)</label>
+            <input type="file" id="pfpInput" accept="image/*">
+        </div>
+
+        <div class="upload-group">
+            <label for="bgmInput">2. Upload Background Music (Optional)</label>
+            <input type="file" id="bgmInput" accept="audio/*">
+        </div>
+
+        <div class="upload-group">
+            <label for="sfxInput">3. Upload Death Sound (Optional)</label>
+            <input type="file" id="sfxInput" accept="audio/*">
+        </div>
+
+        <button id="start-btn">PLAY GAME</button>
+    </div>
+
+    <!-- Game Over Screen -->
+    <div id="game-over-screen" class="ui-layer hidden">
+        <h1>GAME OVER</h1>
+        <p>Score: <span id="final-score">0</span></p>
+        <p>Best: <span id="best-score">0</span></p>
+        <button id="restart-btn">TRY AGAIN</button>
+    </div>
+</div>
+
+<script>
+    // --- Configuration & State ---
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    
+    // Game Variables
+    let frames = 0;
+    let score = 0;
+    let highScore = localStorage.getItem('flappyPfpHighScore') || 0;
+    let gameRunning = false;
+    let gameSpeed = 2; // Pixels per frame
+    let animationId;
+
+    // Assets
+    let birdImage = null;
+    let bgmAudio = new Audio();
+    let deathAudio = new Audio();
+    let hasCustomBgm = false;
+
+    // Game Objects
+    const bird = {
+        x: 50,
+        y: 150,
+        w: 34, // Standard flappy bird size
+        h: 24,
+        radius: 12,
+        velocity: 0,
+        gravity: 0.25,
+        jump: 4.6,
+        rotation: 0,
+        
+        draw: function() {
+            if (birdImage) {
+                // Draw uploaded image
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                // Rotate bird based on velocity
+                this.rotation = Math.min(Math.PI / 4, Math.max(-Math.PI / 4, (this.velocity * 0.1)));
+                ctx.rotate(this.rotation);
+                // Draw image centered
+                ctx.drawImage(birdImage, -this.w/2, -this.h/2, this.w, this.h);
+                ctx.restore();
+            } else {
+                // Draw default yellow square
+                ctx.fillStyle = '#ffeb3b';
+                ctx.fillRect(this.x - this.w/2, this.y - this.h/2, this.w, this.h);
+                ctx.strokeStyle = '#000';
+                ctx.strokeRect(this.x - this.w/2, this.y - this.h/2, this.w, this.h);
+            }
+        },
+        
+        update: function() {
+            this.velocity += this.gravity;
+            this.y += this.velocity;
+
+            // Floor collision
+            if (this.y + this.h/2 >= canvas.height - fg.h) {
+                this.y = canvas.height - fg.h - this.h/2;
+                gameOver();
+            }
+            
+            // Ceiling collision
+            if (this.y - this.h/2 <= 0) {
+                this.y = this.h/2;
+                this.velocity = 0;
+            }
+        },
+        
+        flap: function() {
+            this.velocity = -this.jump;
+        }
+    };
+
+    const pipes = {
+        position: [],
+        w: 52,
+        h: 400, // Max height of a pipe segment
+        gap: 100, // Space between top and bottom pipe
+        dx: 2, // Moving speed
+        
+        draw: function() {
+            for(let i = 0; i < this.position.length; i++) {
+                let p = this.position[i];
+                let topY = p.y;
+                let bottomY = p.y + this.h + this.gap;
+                
+                ctx.fillStyle = '#2e7d32'; // Green pipe color
+                
+                // Top Pipe
+                ctx.fillRect(p.x, topY, this.w, this.h);
+                ctx.strokeStyle = '#1b5e20';
+                ctx.strokeRect(p.x, topY, this.w, this.h);
+                
+                // Bottom Pipe
+                ctx.fillRect(p.x, bottomY, this.w, this.h);
+                ctx.strokeRect(p.x, bottomY, this.w, this.h);
+            }
+        },
+        
+        update: function() {
+            // Add new pipe every 120 frames
+            if(frames % 120 === 0) {
+                // Random position for the gap
+                // Canvas height - ground height - gap - buffer
+                const maxY = -150;
+                const minY = -350;
+                this.position.push({
+                    x: canvas.width,
+                    y: Math.floor(Math.random() * (maxY - minY + 1) + minY)
+                });
+            }
+            
+            for(let i = 0; i < this.position.length; i++) {
+                let p = this.position[i];
+                
+                // Move pipe
+                p.x -= this.dx;
+                
+                // Collision Detection
+                // Bounding box logic
+                // Bird edges
+                const bLeft = bird.x - bird.w/2;
+                const bRight = bird.x + bird.w/2;
+                const bTop = bird.y - bird.h/2;
+                const bBottom = bird.y + bird.h/2;
+
+                // Pipe edges
+                const pLeft = p.x;
+                const pRight = p.x + this.w;
+                const topPipeBottom = p.y + this.h;
+                const bottomPipeTop = p.y + this.h + this.gap;
+
+                // Check if bird is within horizontal pipe area
+                if (bRight > pLeft && bLeft < pRight) {
+                    // Check vertical collision (hitting top pipe OR hitting bottom pipe)
+                    if (bTop < topPipeBottom || bBottom > bottomPipeTop) {
+                        gameOver();
+                    }
+                }
+                
+                // Score update
+                // If bird passes the center of the pipe
+                if(p.x + this.w < bird.x && !p.passed) {
+                    score++;
+                    p.passed = true;
+                    document.getElementById('score-display').innerText = score;
+                    // Slight difficulty increase
+                    if(score % 5 === 0) this.dx += 0.1; 
+                }
+                
+                // Remove pipes that have gone off screen
+                if(p.x + this.w <= 0) {
+                    this.position.shift();
+                    // Decrement i because array length changed
+                    i--; 
+                }
+            }
+        },
+        
+        reset: function() {
+            this.position = [];
+            this.dx = 2;
+        }
+    };
+
+    const fg = {
+        h: 50, // Ground height
+        x: 0,
+        draw: function() {
+            ctx.fillStyle = '#ded895';
+            ctx.fillRect(0, canvas.height - this.h, canvas.width, this.h);
+            
+            // Grass top
+            ctx.fillStyle = '#73bf2e';
+            ctx.fillRect(0, canvas.height - this.h, canvas.width, 10);
+        },
+        update: function() {
+            // Simple scrolling effect for ground
+            this.x = (this.x - gameSpeed) % (canvas.width);
+        }
+    };
+
+    // --- Setup & Event Listeners ---
+
+    function resizeCanvas() {
+        const container = document.getElementById('game-container');
+        canvas.width = container.clientWidth;
+        canvas.height = container.clientHeight;
+    }
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    // File Upload Handlers
+    document.getElementById('pfpInput').addEventListener('change', function(e) {
+        const file = e.target.files[0];
+        if (file) {
+            const reader = new FileReader();
+            reader.onload = function(event) {
+                const img = new Image();
+                img.onload = function() {
+                    birdImage = img;
+                }
+                img.src = event.target.result;
+            }
+            reader.readAsDataURL(file);
+        }
+    });
+
+    document.getElementById('bgmInput').addEventListener('change', function(e) {
+        const file = e.target.files[0];
+        if (file) {
+            const reader = new FileReader();
+            reader.onload = function(event) {
+                bgmAudio.src = event.target.result;
+                hasCustomBgm = true;
+            }
+            reader.readAsDataURL(file);
+        }
+    });
+
+    document.getElementById('sfxInput').addEventListener('change', function(e) {
+        const file = e.target.files[0];
+        if (file) {
+            const reader = new FileReader();
+            reader.onload = function(event) {
+                deathAudio.src = event.target.result;
+            }
+            reader.readAsDataURL(file);
+        }
+    });
+
+    // Game Controls
+    function jump(e) {
+        if(e.type === 'keydown' && e.code !== 'Space') return;
+        if (!gameRunning) return;
+        bird.flap();
+    }
+
+    window.addEventListener('keydown', jump);
+    canvas.addEventListener('mousedown', jump);
+    canvas.addEventListener('touchstart', (e) => {
+        e.preventDefault(); // Prevent scrolling
+        jump(e);
+    }, {passive: false});
+
+    // --- Game Logic ---
+
+    function initGame() {
+        bird.y = canvas.height / 2;
+        bird.velocity = 0;
+        pipes.reset();
+        score = 0;
+        frames = 0;
+        document.getElementById('score-display').innerText = score;
+        
+        // Reset Audio
+        if (hasCustomBgm) {
+            bgmAudio.currentTime = 0;
+            bgmAudio.play().catch(e => console.log("Audio play failed (user interaction needed):", e));
+            bgmAudio.loop = true;
+        }
+    }
+
+    function loop() {
+        if (!gameRunning) return;
+
+        // Update
+        bird.update();
+        pipes.update();
+        fg.update();
+        
+        // Draw
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        
+        // Draw Background (simple gradient)
+        let gradient = ctx.createLinearGradient(0, 0, 0, canvas.height);
+        gradient.addColorStop(0, "#70c5ce");
+        gradient.addColorStop(1, "#fff");
+        ctx.fillStyle = gradient;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        pipes.draw();
+        fg.draw();
+        bird.draw();
+
+        frames++;
+        animationId = requestAnimationFrame(loop);
+    }
+
+    function gameOver() {
+        gameRunning = false;
+        cancelAnimationFrame(animationId);
+        
+        // Play Death Sound
+        if(deathAudio.src) {
+            deathAudio.currentTime = 0;
+            deathAudio.play().catch(e => {});
+        }
+
+        // Stop Music
+        bgmAudio.pause();
+
+        // Update High Score
+        if (score > highScore) {
+            highScore = score;
+            localStorage.setItem('flappyPfpHighScore', highScore);
+        }
+
+        // Show UI
+        document.getElementById('final-score').innerText = score;
+        document.getElementById('best-score').innerText = highScore;
+        document.getElementById('game-over-screen').classList.remove('hidden');
+    }
+
+    // Button Listeners
+    document.getElementById('start-btn').addEventListener('click', () => {
+        document.getElementById('start-screen').classList.add('hidden');
+        gameRunning = true;
+        initGame();
+        loop();
+    });
+
+    document.getElementById('restart-btn').addEventListener('click', () => {
+        document.getElementById('game-over-screen').classList.add('hidden');
+        gameRunning = true;
+        initGame();
+        loop();
+    });
+
+</script>
+</body>
+</html>
